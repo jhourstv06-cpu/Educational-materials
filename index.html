@@ -226,7 +226,7 @@ small{color:#617184}
 <div id="tutoranswer" class="msg hidden" aria-live="polite"></div>
 </section>
 <section class="panel page-section hidden" data-page="educhat" id="educhat">
-<h2>💬 EDU CHAT</h2><p>Wasiliana na walimu, wanafunzi na marafiki wako kwa urahisi.</p>
+<h2>💬 EDU CHAT</h2><p>Wasiliana na walimu, wanafunzi na marafiki wako kwa urahisi.</p><button id="enablePushBtn" type="button" class="secondary" style="max-width:300px">🔔 Washa arifa za ujumbe</button><small id="pushStatus" aria-live="polite"></small>
 <div class="chat-shell">
  <aside class="chat-contacts"><div class="chat-contacts-head"><h3>👥 Wanachama</h3><button id="chatReloadBtn" type="button" class="secondary">↻</button></div><button id="myChatPhotoBtn" type="button" class="secondary">📷 Weka picha yangu</button><input id="myChatPhotoFile" type="file" accept="image/jpeg,image/png,image/webp" hidden><input id="chatSearch" placeholder="Tafuta mwanachama..."><div id="chatSearchResults" class="chat-member-list">Inapakia majina...</div><button id="openGroupChatBtn" type="button" class="chat-open-group">🌍 Ukumbi wa wote</button></aside>
  <section class="chat-conversation" id="directChatPanel"><div class="chat-conversation-head"><button id="directChatBackBtn" type="button" class="chat-back-btn" aria-label="Rudi kwenye majina">← Rudi</button><div class="chat-avatar chat-avatar-large">👤</div><div><h3 id="directChatTitle">Mazungumzo</h3><small>Ujumbe binafsi</small><small id="typingIndicator" class="chat-typing-indicator" aria-live="polite"></small></div></div><div id="directMessages" class="chat-message-area">Hakuna mazungumzo yaliyochaguliwa.</div><form id="directMessageForm" class="chat-compose chat-compose-media"><textarea id="directMessageText" rows="2" placeholder="Andika ujumbe wako..." aria-label="Ujumbe binafsi"></textarea><div class="chat-media-tools"><label class="chat-attach">📷 Picha<input id="directImageFile" type="file" accept="image/*" hidden></label><button type="button" id="directRecordBtn" class="secondary">🎙️ Rekodi sauti</button><span id="directMediaStatus" class="chat-media-status"></span><button type="submit" aria-label="Tuma ujumbe">➤ Tuma</button></div></form></section>
@@ -240,6 +240,46 @@ const SUPABASE_ANON_KEY="sb_publishable_J1AM62cW0PGvyGzcPrC0yA_nwHQYIzY";
 const db=window.supabase?.createClient ? window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY) : null;
 let currentUser=null,isAdmin=false,resources=[];
 const $=id=>document.getElementById(id);
+const VAPID_PUBLIC_KEY="BGdNotScc-Yn-k3XkK3pLF_O9eE6A21ixQywBpcOTQcLYcMe6CQf5kIq6DP0IVSfd7jKqU22nxEkeLUibsu72HA";
+let pushRegistration=null;
+function urlBase64ToUint8Array(value){
+ const padding='='.repeat((4-value.length%4)%4);
+ const base64=(value+padding).replace(/-/g,'+').replace(/_/g,'/');
+ const raw=atob(base64);
+ return Uint8Array.from([...raw].map(char=>char.charCodeAt(0)));
+}
+async function registerChatServiceWorker(){
+ if(!('serviceWorker' in navigator))return null;
+ try{
+  pushRegistration=await navigator.serviceWorker.register('/Educational-materials/service-worker.js',{scope:'/Educational-materials/'});
+  return pushRegistration;
+ }catch(error){console.warn('Service worker registration failed:',error);return null;}
+}
+registerChatServiceWorker();
+$('enablePushBtn')?.addEventListener('click',async()=>{
+ const status=$('pushStatus'),btn=$('enablePushBtn');
+ if(!currentUser){status.textContent='Ingia kwenye akaunti kwanza.';return;}
+ if(!('Notification' in window)||!('serviceWorker' in navigator)||!('PushManager' in window)){
+  status.textContent='Kivinjari hiki hakitumii arifa za push.';return;
+ }
+ btn.disabled=true;status.textContent='Inaandaa arifa...';
+ try{
+  const permission=await Notification.requestPermission();
+  if(permission!=='granted'){status.textContent='Hujaruhusu arifa. Ruhusu arifa kwenye mipangilio ya kivinjari.';return;}
+  const registration=pushRegistration||await registerChatServiceWorker();
+  if(!registration)throw new Error('Service Worker haijasajiliwa. Onyesha upya ukurasa ujaribu tena.');
+  let subscription=await registration.pushManager.getSubscription();
+  if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlBase64ToUint8Array(VAPID_PUBLIC_KEY)});
+  const {error}=await db.from('push_subscriptions').upsert({
+   user_id:currentUser.id,
+   endpoint:subscription.endpoint,
+   subscription:subscription.toJSON()
+  },{onConflict:'endpoint'});
+  if(error)throw error;
+  status.textContent='Arifa zimewashwa kwenye kifaa hiki.';
+ }catch(error){console.error('Push setup failed:',error);status.textContent='Imeshindikana kuwasha arifa: '+(error.message||error);}
+ finally{btn.disabled=false;}
+});
 function closeSidebar(){ $('sidebar')?.classList.remove('open');$('sidebarBackdrop')?.classList.remove('show');$('menuToggle')?.setAttribute('aria-expanded','false');$('menuToggle')?.setAttribute('aria-label','Fungua menyu');}
 function toggleSidebar(){const sidebar=$('sidebar'),layout=document.querySelector('.app-layout');if(!sidebar||!layout)return;if(window.matchMedia('(max-width: 760px)').matches){const open=!sidebar.classList.contains('open');sidebar.classList.toggle('open',open);$('sidebarBackdrop')?.classList.toggle('show',open);$('menuToggle')?.setAttribute('aria-expanded',String(open));$('menuToggle')?.setAttribute('aria-label',open?'Funga menyu':'Fungua menyu');}else{const collapsed=layout.classList.toggle('sidebar-collapsed');$('menuToggle')?.setAttribute('aria-expanded',String(!collapsed));$('menuToggle')?.setAttribute('aria-label',collapsed?'Fungua menyu':'Funga menyu');}}
 $('menuToggle')?.addEventListener('click',toggleSidebar);
@@ -753,8 +793,12 @@ async function sendChatMessage(table,body,file,otherId){
  if(file)media=await uploadChatMedia(file);
  const row={sender_id:currentUser.id,body:body||null,...media};
  if(table==='direct_messages')row.receiver_id=otherId;
- const {error}=await db.from(table).insert(row);
+ const {data:inserted,error}=await db.from(table).insert(row).select('id').single();
  if(error){if(media.media_path)await db.storage.from('chat-media').remove([media.media_path]);throw error;}
+ if(table==='direct_messages'&&inserted?.id){
+  const {error:pushError}=await db.functions.invoke('send-push',{body:{messageId:inserted.id}});
+  if(pushError)console.warn('Push notification was not sent:',pushError.message);
+ }
 }
 function setupChatRecorder(buttonId,statusId,setBlob){
  const btn=$(buttonId),status=$(statusId);let recorder=null,stream=null,chunks=[];
